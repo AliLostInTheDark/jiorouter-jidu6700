@@ -2,11 +2,26 @@
 
 CFG=/etc/board.json
 
+FORCE=
+[ "$1" = "-f" ] && FORCE=-f
+
 . /usr/share/libubox/jshn.sh
 . /lib/functions/ipv4.sh
 
-[ -s $CFG ] || /bin/board_detect || exit 1
+if [ -n "$FORCE" ] || [ ! -s $CFG ]; then
+	/bin/board_detect $FORCE || exit 1
+fi
 [ -s /etc/config/network -a -s /etc/config/system ] && exit 0
+
+generate_stp() {
+	# RSTP only with ustpd: without it the kernel falls back to slow 802.1D
+	[ -x /sbin/ustpd ] || return 0
+	# 61440: lowest possible priority, so OpenWrt never wins the root election
+	uci -q batch <<-EOF
+		set network.$1.stp='1'
+		set network.$1.priority='61440'
+	EOF
+}
 
 generate_bridge() {
 	local name=$1
@@ -21,6 +36,7 @@ generate_bridge() {
 			set network.$name.macaddr=$macaddr
 		EOF
 	fi
+	generate_stp $name
 }
 
 bridge_vlan_id=0
@@ -117,6 +133,7 @@ generate_network() {
 			set network.@device[-1].type='bridge'
 		EOF
 		for port in $ports; do uci add_list network.@device[-1].ports="$port"; done
+		[ "$1" = "lan" ] && generate_stp @device[-1]
 		[ -n "$macaddr" ] && {
 			for port in $ports; do
 				uci -q batch <<-EOF
@@ -390,6 +407,7 @@ generate_rssimon() {
 generate_led() {
 	local key="$1"
 	local cfg="led_$key"
+	local led_keys led_key led_value
 
 	json_select led
 	json_select "$key"
@@ -404,7 +422,26 @@ generate_led() {
 		set system.$cfg.default='$default'
 	EOF
 
+	# A multicolor LED carries one intensity per entry of its multi_index,
+	# which the led init script applies through multi_intensity.
+	json_get_keys led_keys
+	for led_key in $led_keys; do
+		case "$led_key" in
+			color_*) ;;
+			*) continue ;;
+		esac
+
+		json_get_var led_value "$led_key"
+		uci -q set "system.$cfg.$led_key=$led_value"
+	done
+
 	case "$type" in
+		brightness)
+			local brightness
+			json_get_vars brightness
+			[ -n "$brightness" ] && uci -q set system.$cfg.brightness="$brightness"
+		;;
+
 		gpio)
 			local gpio inverted
 			json_get_vars gpio inverted

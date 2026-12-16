@@ -89,6 +89,7 @@
 		#address-cells = <1>;
 		#size-cells = <1>;
 		ranges = <0x0 0x18000000 0x20000>;
+		dma-ranges = <0x00000000 0x00000000 0x10000000>;
 
 		ecc0: ecc@1a600 {
 			compatible = "realtek,rtl9301-ecc";
@@ -277,13 +278,15 @@
 		};
 
 		mdio_serdes: mdio-serdes {
-			compatible = "realtek,rtl9311-serdes-mdio", "realtek,otto-serdes-mdio";
+			compatible = "realtek,rtl9311-serdes-mdio";
 		};
 
 		pcs {
 			compatible = "realtek,rtl9311-pcs", "realtek,otto-pcs";
 			#address-cells = <1>;
 			#size-cells = <0>;
+
+			mdio-parent-bus = <&mdio_serdes>;
 
 			serdes0: serdes@0 {
 				reg = <0>;
@@ -341,6 +344,15 @@
 				reg = <13>;
 				#pcs-cells = <1>;
 			};
+		};
+
+		table {
+			compatible = "realtek,rtl9311-table", "realtek,otto-table";
+		};
+
+		soc_thermal: thermal {
+			compatible = "realtek,rtl9310-thermal";
+			#thermal-sensor-cells = <0>;
 		};
 	};
 
@@ -434,6 +446,21 @@
 
 		pinmux_gpio_mdio_en: gpio-mdio-en {
 			pinctrl-single,bits = <0x0 0x100 0x100>;
+		};
+	};
+
+	thermal_zones: thermal-zones {
+		cpu-thermal {
+			polling-delay-passive = <1000>;
+			polling-delay = <1000>;
+			thermal-sensors = <&soc_thermal>;
+			trips {
+				critical {
+					temperature = <105000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
 		};
 	};
 };

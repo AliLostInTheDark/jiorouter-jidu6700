@@ -12,7 +12,6 @@
 #include <linux/platform_device.h>
 #include <linux/reset.h>
 #include <linux/stmmac.h>
-#include <linux/version.h>
 
 #include "stmmac_platform.h"
 
@@ -36,11 +35,7 @@ struct ipq5018_gmac {
 	struct clk *tx_clk;
 };
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
 static void ipq5018_gmac_fix_speed(void *priv, int speed, unsigned int mode)
-#else
-static void ipq5018_gmac_fix_speed(void *priv, unsigned int speed, unsigned int mode)
-#endif
 {
 	struct ipq5018_gmac *gmac = priv;
 	unsigned long rate;
@@ -94,6 +89,7 @@ static struct phylink_pcs *ipq5018_gmac_select_pcs(struct stmmac_priv *priv,
 {
 	switch (interface) {
 	case PHY_INTERFACE_MODE_SGMII:
+	case PHY_INTERFACE_MODE_1000BASEX:
 	case PHY_INTERFACE_MODE_2500BASEX:
 		if (priv->hw->phylink_pcs)
 			return priv->hw->phylink_pcs;
@@ -112,10 +108,12 @@ static void ipq5018_gmac_get_interfaces(struct stmmac_priv *priv, void *bsp_priv
 	/*
 	 * IPQ5018 has two GMACs:
 	 * - GMAC0 supports SGMII and is wired to the SoC's internal GE PHY
-	 * - GMAC1 supports SGMII and 2500BaseX, configurable by the UNIPHY PCS
+	 * - GMAC1 supports SGMII, 1000BaseX, and 2500BaseX, configurable by
+	 *   the UNIPHY PCS
 	 */
 	__set_bit(PHY_INTERFACE_MODE_SGMII, interfaces);
 	if (priv->hw->phylink_pcs) {
+		__set_bit(PHY_INTERFACE_MODE_1000BASEX, interfaces);
 		__set_bit(PHY_INTERFACE_MODE_2500BASEX, interfaces);
 
 		/*

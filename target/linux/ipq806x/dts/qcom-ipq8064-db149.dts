@@ -122,6 +122,7 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 		reg = <0x10>;
+		qca,mac-pwr-sel-rgmii1-1p8v;
 
 		ports {
 			#address-cells = <1>;
@@ -133,7 +134,7 @@
 				ethernet = <&gmac0>;
 				phy-mode = "rgmii";
 				tx-internal-delay-ps = <1000>;
-				rx-internal-delay-ps = <1000>;
+				rx-internal-delay-ps = <2000>;
 
 				fixed-link {
 					speed = <1000>;
@@ -176,21 +177,17 @@
 				phy-handle = <&phy_port5>;
 			};
 
-			/*
 			port@6 {
-				reg = <0>;
-				label = "cpu";
-				ethernet = <&gmac2>;
-				phy-mode = "rgmii";
+				reg = <6>;
+				ethernet = <&gmac1>;
+				phy-mode = "sgmii";
+				qca,sgmii-enable-pll;
 
 				fixed-link {
 					speed = <1000>;
 					full-duplex;
-					pause;
-					asym-pause;
 				};
 			};
-			*/
 		};
 
 		mdio {

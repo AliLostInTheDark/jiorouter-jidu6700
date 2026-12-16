@@ -323,7 +323,7 @@ static int bcm6368_enetsw_refill_rx(struct net_device *ndev, bool napi_mode)
  */
 static void bcm6368_enetsw_refill_rx_timer(struct timer_list *t)
 {
-	struct bcm6368_enetsw *priv = from_timer(priv, t, rx_timeout);
+	struct bcm6368_enetsw *priv = timer_container_of(priv, t, rx_timeout);
 	struct net_device *ndev = priv->net_dev;
 
 	spin_lock(&priv->rx_lock);
@@ -861,7 +861,7 @@ static int bcm6368_enetsw_stop(struct net_device *ndev)
 
 	netif_stop_queue(ndev);
 	napi_disable(&priv->napi);
-	del_timer_sync(&priv->rx_timeout);
+	timer_delete_sync(&priv->rx_timeout);
 
 	/* mask all interrupts */
 	dmac_writel(priv, 0, DMAC_IRMASK_REG, priv->rx_chan);
@@ -932,6 +932,24 @@ static int bcm6368_enetsw_probe(struct platform_device *pdev)
 	priv = netdev_priv(ndev);
 	priv->pdev = pdev;
 	priv->net_dev = ndev;
+
+	/*
+	 * Look up the MAC first: an nvmem provider that isn't ready yet makes
+	 * this return -EPROBE_DEFER, which must happen before the power
+	 * domains are attached below, as those aren't released on defer and
+	 * re-attaching them on the next probe fails with -EEXIST.
+	 */
+	ret = of_get_mac_address(node, dev_addr);
+	if (ret == -EPROBE_DEFER)
+		return ret;
+
+	if (is_valid_ether_addr(dev_addr)) {
+		dev_addr_set(ndev, dev_addr);
+		dev_info(dev, "mtd mac %pM\n", dev_addr);
+	} else {
+		eth_hw_addr_random(ndev);
+		dev_info(dev, "random mac\n");
+	}
 
 	priv->num_pms = of_count_phandle_with_args(node, "power-domains",
 						   "#power-domain-cells");
@@ -1004,15 +1022,6 @@ static int bcm6368_enetsw_probe(struct platform_device *pdev)
 	priv->rx_ring_size = ENETSW_DEF_RX_DESC;
 	priv->tx_ring_size = ENETSW_DEF_TX_DESC;
 	priv->copybreak = ENETSW_DEF_CPY_BREAK;
-
-	of_get_mac_address(node, dev_addr);
-	if (is_valid_ether_addr(dev_addr)) {
-		dev_addr_set(ndev, dev_addr);
-		dev_info(dev, "mtd mac %pM\n", dev_addr);
-	} else {
-		eth_hw_addr_random(ndev);
-		dev_info(dev, "random mac\n");
-	}
 
 	priv->rx_buf_size = ALIGN(ENETSW_MAX_FRAME,
 				  ENETSW_DMA_MAXBURST * 4);
