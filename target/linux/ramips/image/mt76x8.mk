@@ -19,7 +19,9 @@ define Build/creality_wb-01-factory
 		echo 'mtd_write -o 0 -l $(kernel_size) write $$file Kernel'; \
 		echo 'mtd_write -r -o $(kernel_size) -l $$rootfs_size write $$file RootFS'; \
 	) > $(dir $@)install.sh
-	tar cjf $@ -C $(dir $@) factory.bin install.sh
+	$(TAR) -cjf $@ -C $(dir $@) --numeric-owner --owner=0 --group=0 --mode=go-w \
+		$(if $(SOURCE_DATE_EPOCH),--mtime="@$(SOURCE_DATE_EPOCH)") \
+		factory.bin install.sh
 endef
 
 define Build/elecom-header
@@ -30,7 +32,7 @@ define Build/elecom-header
 			sed 's/../\\x&/g')"; \
 		dd if=/dev/zero bs=92 count=1; \
 		data_crc="$$(dd if=$@ | gzip -c | tail -c 8 | \
-			od -An -N4 -tx4 --endian little | tr -d ' \n')"; \
+			od -An -tx4 --endian little | tr -d ' \n' | cut -c1-8)"; \
 		echo -ne "$$(echo "$${data_crc}00000000" | sed 's/../\\x&/g')"; \
 		dd if=$@; \
 	) > $@.new
@@ -735,7 +737,8 @@ define Device/qding_qc202
   IMAGE_SIZE := 7872k
   DEVICE_VENDOR := Qding
   DEVICE_MODEL := QC202
-  DEVICE_PACKAGES := kmod-i2c-mt7628 kmod-gpio-beeper kmod-input-matrix-keypad kmod-input-evdev uboot-envtools
+  DEVICE_PACKAGES := kmod-i2c-mt7628 kmod-gpio-beeper kmod-input-matrix-keypad kmod-input-evdev \
+	input-support uboot-envtools
   IMAGES += factory.bin
   IMAGE/factory.bin := $$(sysupgrade_bin) | qding-header qc202
 endef

@@ -28,6 +28,10 @@ export function wiphy_band(info, band) {
 	return info.wiphy_bands[band_idx];
 };
 
+export function wiphy_ext_feature(info, flag) {
+	return !!(info.extended_features?.[flag / 8] & (1 << (flag % 8)));
+};
+
 export function log(msg) {
 	printf(`wifi-scripts: ${msg}\n`);
 };
@@ -180,6 +184,14 @@ export function dump_network(file) {
 
 export function flush_config() {
 	config_data = '';
+};
+
+export function config_mark() {
+	return length(config_data);
+};
+
+export function config_rewind(mark) {
+	config_data = substr(config_data, 0, mark);
 };
 
 export function flush_network() {

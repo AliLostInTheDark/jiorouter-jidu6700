@@ -8,8 +8,8 @@ define KernelPackage/camera-bcm2835
     CONFIG_VIDEO_BCM2835
   FILES:= \
     $(LINUX_DIR)/drivers/staging/vc04_services/bcm2835-camera/bcm2835-v4l2.ko
-  AUTOLOAD:=$(call AutoLoad,66,bcm2835-v4l2)
-  $(call AddDepends/video,@TARGET_bcm27xx +kmod-vchiq-mmal-bcm2835 +kmod-video-videobuf2)
+  AUTOLOAD:=$(call AutoLoad,67,bcm2835-v4l2)
+  $(call AddDepends/video,@TARGET_bcm27xx +kmod-vchiq-mmal-bcm2835 +kmod-video-videobuf2 +kmod-video-vmalloc)
 endef
 
 define KernelPackage/camera-bcm2835/description
@@ -20,28 +20,15 @@ endef
 $(eval $(call KernelPackage,camera-bcm2835))
 
 
-RP1_CFE_KCONFIG:=CONFIG_VIDEO_RP1_CFE
-RP1_CFE_FILES:=
-RP1_CFE_DEPENDS:=@TARGET_bcm27xx_bcm2712 +kmod-video-core +kmod-video-fwnode +kmod-video-dma-contig +kmod-video-async
-
-ifeq ($(CONFIG_LINUX_6_12),y)
-  RP1_CFE_KCONFIG += CONFIG_VIDEO_BCM2835
-  RP1_CFE_FILES += $(LINUX_DIR)/drivers/media/platform/raspberrypi/rp1_cfe/rp1-cfe.ko
-endif
-
-ifeq ($(CONFIG_LINUX_6_18),y)
-  RP1_CFE_KCONFIG += CONFIG_VIDEO_V4L2_SUBDEV_API=y
-  RP1_CFE_FILES += $(LINUX_DIR)/drivers/media/platform/raspberrypi/rp1-cfe/rp1-cfe.ko
-  RP1_CFE_DEPENDS += +kmod-video-videobuf2
-endif
-
 define KernelPackage/rp1-cfe
   TITLE:=RP1 Camera Front-End
   SUBMENU:=$(VIDEO_MENU)
-  KCONFIG:=$(RP1_CFE_KCONFIG)
-  FILES:=$(RP1_CFE_FILES)
+  KCONFIG:= \
+    CONFIG_VIDEO_RP1_CFE \
+    CONFIG_VIDEO_V4L2_SUBDEV_API=y
+  FILES:=$(LINUX_DIR)/drivers/media/platform/raspberrypi/rp1-cfe/rp1-cfe.ko
   AUTOLOAD:=$(call AutoLoad,67,rp1-cfe)
-  DEPENDS:=$(RP1_CFE_DEPENDS)
+  DEPENDS:=@TARGET_bcm27xx_bcm2712 +kmod-video-core +kmod-video-fwnode +kmod-video-dma-contig +kmod-video-async +kmod-video-videobuf2
 endef
 
 define KernelPackage/rp1-cfe/description
@@ -60,7 +47,7 @@ define KernelPackage/rp1-cfe-downstream
     CONFIG_VIDEO_V4L2_SUBDEV_API=y
   FILES:=$(LINUX_DIR)/drivers/media/platform/raspberrypi/rp1_cfe/rp1-cfe-downstream.ko
   AUTOLOAD:=$(call AutoLoad,67,rp1-cfe-downstream)
-  DEPENDS:=@TARGET_bcm27xx_bcm2712 @LINUX_6_18 +kmod-video-core +kmod-video-fwnode +kmod-video-dma-contig +kmod-video-async +kmod-video-videobuf2
+  DEPENDS:=@TARGET_bcm27xx_bcm2712 +kmod-video-core +kmod-video-fwnode +kmod-video-dma-contig +kmod-video-async +kmod-video-videobuf2
 endef
 
 define KernelPackage/rp1-cfe-downstream/description
@@ -76,8 +63,8 @@ define KernelPackage/rp1-hevc-dec
   KCONFIG:= \
     CONFIG_VIDEO_RPI_HEVC_DEC
   FILES:=$(LINUX_DIR)/drivers/media/platform/raspberrypi/hevc_dec/rpi-hevc-dec.ko
-  AUTOLOAD:=$(call AutoLoad,67,rp1-hevc-dec)
-  DEPENDS:=@TARGET_bcm27xx_bcm2712 @LINUX_6_18 +kmod-video-core +kmod-video-dma-contig +kmod-video-videobuf2 +kmod-video-mem2mem
+  AUTOLOAD:=$(call AutoLoad,67,rpi-hevc-dec)
+  DEPENDS:=@TARGET_bcm27xx_bcm2711||TARGET_bcm27xx_bcm2712 +kmod-video-core +kmod-video-dma-contig +kmod-video-videobuf2 +kmod-video-mem2mem
 endef
 
 define KernelPackage/rp1-hevc-dec/description
@@ -110,10 +97,9 @@ define KernelPackage/rpi-panel-7inch-touchscreen
   SUBMENU:=$(VIDEO_MENU)
   KCONFIG:= \
     CONFIG_DRM_PANEL_RASPBERRYPI_TOUCHSCREEN
-    CONFIG_DRM_MIPI_DSI=y
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/panel/panel-raspberrypi-touchscreen.ko
   AUTOLOAD:=$(call AutoProbe,panel-raspberrypi-touchscreen)
-  DEPENDS:=@TARGET_bcm27xx +kmod-drm
+  DEPENDS:=@TARGET_bcm27xx +kmod-drm +kmod-drm-mipi-dsi
 endef
 
 define KernelPackage/rpi-panel-7inch-touchscreen/description
@@ -165,9 +151,11 @@ define KernelPackage/drm-vc4
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Broadcom VC4 Graphics
   DEPENDS:= \
-    @TARGET_bcm27xx +kmod-drm +LINUX_6_18:kmod-drm-exec \
+    @TARGET_bcm27xx +kmod-drm +kmod-drm-exec \
     +kmod-drm-display-helper +kmod-drm-dma-helper \
-    +kmod-cec-core +kmod-sound-core +kmod-sound-soc-core
+    +kmod-cec-core +kmod-sound-core +kmod-sound-soc-core \
+    +kmod-sound-soc-hdmi-codec \
+    +kmod-bcm27xx-i2c +kmod-drm-mipi-dsi
   KCONFIG:= \
     CONFIG_DRM_VC4 \
     CONFIG_DRM_VC4_HDMI_CEC=y
@@ -179,6 +167,26 @@ endef
 define KernelPackage/drm-vc4/description
   Direct Rendering Manager (DRM) support for Broadcom VideoCore IV GPU
   used in BCM2835, BCM2836 and BCM2837 SoCs (e.g. Raspberry Pi).
+endef
+
+define Package/kmod-drm-vc4/postinst
+#!/bin/sh
+if [ -z "$${IPKG_INSTROOT}" ] && [ -f /boot/distroconfig.txt ] && \
+   ! grep -qsE '^dtoverlay=vc4-f?kms-v3d' /boot/config.txt /boot/distroconfig.txt; then
+	[ -z "$$(tail -c 1 /boot/distroconfig.txt)" ] || echo >> /boot/distroconfig.txt
+	printf '[all]\ndtoverlay=vc4-kms-v3d\n' >> /boot/distroconfig.txt
+	echo "kmod-drm-vc4: vc4-kms-v3d overlay added, reboot to apply"
+fi
+endef
+
+define Package/kmod-drm-vc4/prerm
+#!/bin/sh
+if [ -z "$${IPKG_INSTROOT}" ] && [ -f /boot/distroconfig.txt ] && \
+   grep -q '^dtoverlay=vc4-kms-v3d$$' /boot/distroconfig.txt; then
+	sed -i -e '/^\[all\]$$/{N;/\ndtoverlay=vc4-kms-v3d$$/d;P;D}' \
+		-e '/^dtoverlay=vc4-kms-v3d$$/d' /boot/distroconfig.txt
+	echo "kmod-drm-vc4: vc4-kms-v3d overlay removed, reboot to apply"
+fi
 endef
 
 $(eval $(call KernelPackage,drm-vc4))
@@ -241,13 +249,11 @@ define KernelPackage/drm-rp1-dsi
   TITLE:=RP1 Display Serial Interface for Video
   KCONFIG:= \
     CONFIG_DRM_RP1_DSI \
-    CONFIG_DRM_MIPI_DSI=y \
-    CONFIG_GENERIC_PHY_MIPI_DPHY=n \
     CONFIG_DRM_WERROR=n
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/rp1/rp1-dsi/drm-rp1-dsi.ko
   AUTOLOAD:=$(call AutoLoad,67,drm-rp1-dsi)
   DEPENDS:=@TARGET_bcm27xx_bcm2712 +kmod-drm-vc4 \
-    +kmod-drm-dma-helper +kmod-drm-vram-helper
+    +kmod-drm-dma-helper +kmod-drm-mipi-dsi
 endef
 
 define KernelPackage/drm-rp1-dsi/description
@@ -267,8 +273,7 @@ define KernelPackage/drm-rp1-dpi
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/rp1/rp1-dpi/drm-rp1-dpi.ko
   AUTOLOAD:=$(call AutoLoad,67,drm-rp1-dpi)
   DEPENDS:=@TARGET_bcm27xx_bcm2712 +kmod-drm-vc4 \
-    +kmod-drm-dma-helper +kmod-drm-vram-helper \
-    +kmod-rp1-pio
+    +kmod-drm-dma-helper +kmod-rp1-pio
 endef
 
 define KernelPackage/drm-rp1-dpi/description
@@ -290,7 +295,7 @@ define KernelPackage/drm-rp1-vec
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/rp1/rp1-vec/drm-rp1-vec.ko
   AUTOLOAD:=$(call AutoLoad,67,drm-rp1-vec)
   DEPENDS:=@TARGET_bcm27xx_bcm2712 +kmod-drm-vc4 \
-    +kmod-drm-dma-helper +kmod-drm-vram-helper
+    +kmod-drm-dma-helper
 endef
 
 define KernelPackage/drm-rp1-vec/description

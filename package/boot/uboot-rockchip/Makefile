@@ -5,9 +5,9 @@
 include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
-PKG_VERSION:=2026.07
+PKG_VERSION:=2026.10
 PKG_RELEASE:=1
-PKG_HASH:=78e8bfc382fe388f9b55aa1daf8c563522a037779b5d4c349d1415e381f1243e
+PKG_HASH:=3f856da3cbbc93af51ff95fde18588a348b4a26723b01d9841e999d988481015
 
 PKG_MAINTAINER:=Sarah Maedel <openwrt@tbspace.de>
 
@@ -19,6 +19,7 @@ include $(INCLUDE_DIR)/package.mk
 
 define U-Boot/Default
   BUILD_TARGET:=rockchip
+  UBOOT_IMAGE:=u-boot-rockchip.bin
   UENV:=default
   HIDDEN:=1
 endef
@@ -188,6 +189,13 @@ define U-Boot/hinlink-h28k-rk3528
     hinlink_h28k
 endef
 
+define U-Boot/nanopi-zero2-rk3528
+  $(U-Boot/rk3528/Default)
+  NAME:=NanoPi R28S/Zero2
+  BUILD_DEVICES:= \
+    friendlyarm_nanopi-r28s
+endef
+
 define U-Boot/radxa-e20c-rk3528
   $(U-Boot/rk3528/Default)
   NAME:=E20C
@@ -335,18 +343,18 @@ define U-Boot/rk3576/Default
   TPL:=rk3576_ddr_lp4_2112MHz_lp5_2736MHz_v1.09.bin
 endef
 
-define U-Boot/generic-rk3576
-  $(U-Boot/rk3576/Default)
-  NAME:=Generic RK3576
-  BUILD_DEVICES:= \
-    friendlyarm_nanopi-r76s
-endef
-
 define U-Boot/nanopi-m5-rk3576
   $(U-Boot/rk3576/Default)
   NAME:=NanoPi M5
   BUILD_DEVICES:= \
     friendlyarm_nanopi-m5
+endef
+
+define U-Boot/nanopi-r76s-rk3576
+  $(U-Boot/rk3576/Default)
+  NAME:=NanoPi R76S
+  BUILD_DEVICES:= \
+    friendlyarm_nanopi-r76s
 endef
 
 define U-Boot/rock-4d-rk3576
@@ -438,6 +446,23 @@ define U-Boot/rock-5c-rk3588s
     radxa_rock-5c
 endef
 
+# RV1103/RV1106 boards
+
+define U-Boot/rv1106/Default
+  BUILD_SUBTARGET:=armv7
+  DEPENDS:= \
+	+PACKAGE_u-boot-$(1):trusted-firmware-a-rv1106-tpl
+  TPL:=rv1106_ddr_924MHz_v1.15.bin
+endef
+
+define U-Boot/luckfox-pico-mini-b-rv1103
+  $(U-Boot/rv1106/Default)
+  NAME:=Luckfox Pico Mini B
+  UBOOT_IMAGE:=idbloader.img u-boot.img u-boot-rockchip-usb471.bin u-boot-rockchip-usb472.bin
+  BUILD_DEVICES:= \
+    luckfox_webbee
+endef
+
 UBOOT_TARGETS := \
   nanopc-t4-rk3399 \
   nanopi-r4s-rk3399 \
@@ -457,6 +482,7 @@ UBOOT_TARGETS := \
   rock-pi-e-rk3328 \
   rock-pi-e-v3-rk3328 \
   hinlink-h28k-rk3528 \
+  nanopi-zero2-rk3528 \
   radxa-e20c-rk3528 \
   rock-2-rk3528 \
   nanopi-r3s-rk3566 \
@@ -473,8 +499,8 @@ UBOOT_TARGETS := \
   radxa-e25-rk3568 \
   rock-3a-rk3568 \
   rock-3b-rk3568 \
-  generic-rk3576 \
   nanopi-m5-rk3576 \
+  nanopi-r76s-rk3576 \
   rock-4d-rk3576 \
   generic-rk3588 \
   nanopc-t6-rk3588 \
@@ -484,7 +510,8 @@ UBOOT_TARGETS := \
   nanopi-r6c-rk3588s \
   nanopi-r6s-rk3588s \
   rock5a-rk3588s \
-  rock-5c-rk3588s
+  rock-5c-rk3588s \
+  luckfox-pico-mini-b-rv1103
 
 UBOOT_CONFIGURE_VARS += USE_PRIVATE_LIBGCC=yes
 
@@ -493,7 +520,7 @@ UBOOT_CUSTOMIZE_CONFIG := \
 	--set-str MKIMAGE_DTC_PATH $(PKG_BUILD_DIR)/scripts/dtc/dtc
 
 UBOOT_MAKE_FLAGS += \
-  BL31=$(STAGING_DIR_IMAGE)/$(ATF) \
+  $(if $(ATF),BL31=$(STAGING_DIR_IMAGE)/$(ATF)) \
   $(if $(TPL),ROCKCHIP_TPL=$(STAGING_DIR_IMAGE)/$(TPL))
 
 define Build/Configure
@@ -508,7 +535,8 @@ endef
 
 define Build/InstallDev
 	$(INSTALL_DIR) $(STAGING_DIR_IMAGE)
-	$(CP) $(PKG_BUILD_DIR)/u-boot-rockchip.bin $(STAGING_DIR_IMAGE)/$(BUILD_VARIANT)-u-boot-rockchip.bin
+	$(foreach img,$(UBOOT_IMAGE), \
+		$(CP) $(PKG_BUILD_DIR)/$(img) $(STAGING_DIR_IMAGE)/$(BUILD_VARIANT)-$(img);)
 endef
 
 define Package/u-boot/install/default

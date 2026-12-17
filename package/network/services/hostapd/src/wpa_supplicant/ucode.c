@@ -4,11 +4,14 @@
 #include "utils/base64.h"
 #include "drivers/driver.h"
 #include "ap/hostapd.h"
+#include "common/sae.h"
+#include "rsn_supp/wpa.h"
 #include "wpa_supplicant_i.h"
 #include "wps_supplicant.h"
 #include "ctrl_iface.h"
 #include "config.h"
 #include "bss.h"
+#include "driver_i.h"
 #include "ucode.h"
 #include "offchannel.h"
 #ifdef CONFIG_DPP
@@ -41,7 +44,6 @@ wpas_ucode_update_interfaces(void)
 {
 	uc_value_t *ifs = ucv_object_new(vm);
 	struct wpa_supplicant *wpa_s;
-	int i;
 
 	for (wpa_s = wpa_global->ifaces; wpa_s; wpa_s = wpa_s->next)
 		ucv_object_add(ifs, wpa_s->ifname, wpas_ucode_iface_get_uval(wpa_s));
@@ -66,8 +68,6 @@ wpas_ucode_bss_get_uval(struct wpa_bss *bss)
 
 void wpas_ucode_add_bss(struct wpa_supplicant *wpa_s)
 {
-	uc_value_t *val;
-
 	if (wpa_ucode_call_prepare("iface_add"))
 		return;
 
@@ -132,12 +132,21 @@ void wpas_ucode_update_state(struct wpa_supplicant *wpa_s)
 	ucv_put(wpa_ucode_call(3));
 }
 
+/* The width of the contiguous segment that holds the primary channel */
+static int wpas_ucode_ch_width(enum chan_width width)
+{
+	if (width == CHAN_WIDTH_80P80)
+		return 80;
+
+	return channel_width_to_int(width);
+}
+
 void wpas_ucode_event(struct wpa_supplicant *wpa_s, int event, union wpa_event_data *data)
 {
-	const char *state;
 	uc_value_t *val;
 
-	if (event != EVENT_CH_SWITCH_STARTED)
+	if (event != EVENT_CH_SWITCH_STARTED &&
+	    event != EVENT_LINK_CH_SWITCH_STARTED)
 		return;
 
 	val = wpa_ucode_registry_get(iface_registry, wpa_s->ucode.idx);
@@ -153,13 +162,15 @@ void wpas_ucode_event(struct wpa_supplicant *wpa_s, int event, union wpa_event_d
 	val = ucv_object_new(vm);
 	uc_value_push(ucv_get(val));
 
-	if (event == EVENT_CH_SWITCH_STARTED) {
-		ucv_object_add(val, "csa_count", ucv_int64_new(data->ch_switch.count));
-		ucv_object_add(val, "frequency", ucv_int64_new(data->ch_switch.freq));
-		ucv_object_add(val, "sec_chan_offset", ucv_int64_new(data->ch_switch.ch_offset));
-		ucv_object_add(val, "center_freq1", ucv_int64_new(data->ch_switch.cf1));
-		ucv_object_add(val, "center_freq2", ucv_int64_new(data->ch_switch.cf2));
-	}
+	ucv_object_add(val, "csa_count", ucv_int64_new(data->ch_switch.count));
+	ucv_object_add(val, "frequency", ucv_int64_new(data->ch_switch.freq));
+	ucv_object_add(val, "sec_chan_offset", ucv_int64_new(data->ch_switch.ch_offset));
+	ucv_object_add(val, "center_freq1", ucv_int64_new(data->ch_switch.cf1));
+	ucv_object_add(val, "center_freq2", ucv_int64_new(data->ch_switch.cf2));
+	ucv_object_add(val, "ch_width",
+		       ucv_int64_new(wpas_ucode_ch_width(data->ch_switch.ch_width)));
+	if (event == EVENT_LINK_CH_SWITCH_STARTED)
+		ucv_object_add(val, "link_id", ucv_int64_new(data->ch_switch.link_id));
 
 	ucv_put(wpa_ucode_call(4));
 }
@@ -190,8 +201,7 @@ void wpas_ucode_wps_complete(struct wpa_supplicant *wpa_s,
 {
 #ifdef CONFIG_WPS
 	uc_value_t *val;
-	char *ifname, *encryption, *ssid, *key;
-	size_t ifname_len;
+	char *encryption;
 
 	if (!cred)
 		return;
@@ -372,6 +382,23 @@ int wpas_ucode_dpp_gas_rx(struct wpa_supplicant *wpa_s, const u8 *src,
 	return ret;
 }
 
+/* IEEE 802.11be 35.3.2: on a link between two MLDs the TA is the address of
+ * the affiliated STA, not the MLD address. Between the start of the ML
+ * authentication and the association event a link has a BSSID and no
+ * address yet. */
+static const u8 *
+dpp_tx_src_get(struct wpa_supplicant *wpa_s, const u8 *dst)
+{
+	int i;
+
+	for_each_link(wpa_s->valid_links, i)
+		if (ether_addr_equal(wpa_s->links[i].bssid, dst) &&
+		    !is_zero_ether_addr(wpa_s->links[i].addr))
+			return wpa_s->links[i].addr;
+
+	return wpa_s->own_addr;
+}
+
 static uc_value_t *
 uc_wpas_iface_dpp_send_action(uc_vm_t *vm, size_t nargs)
 {
@@ -421,7 +448,8 @@ uc_wpas_iface_dpp_send_action(uc_vm_t *vm, size_t nargs)
 
 	wpa_msg(wpa_s, MSG_INFO, DPP_EVENT_TX "dst=" MACSTR " freq=%u type=%d",
 		MAC2STR(dst), freq, frame_type);
-	ret = offchannel_send_action(wpa_s, freq, dst, wpa_s->own_addr,
+	ret = offchannel_send_action(wpa_s, freq, dst,
+				     dpp_tx_src_get(wpa_s, dst),
 				     broadcast_ether_addr,
 				     wpabuf_head(msg), wpabuf_len(msg),
 				     500, NULL, 0);
@@ -476,7 +504,55 @@ uc_wpas_iface_dpp_send_gas_req(uc_vm_t *vm, size_t nargs)
 	wpabuf_put_data(buf, data, data_len);
 	os_free(data);
 
-	ret = offchannel_send_action(wpa_s, freq, dst, wpa_s->own_addr,
+	ret = offchannel_send_action(wpa_s, freq, dst,
+				     dpp_tx_src_get(wpa_s, dst),
+				     broadcast_ether_addr, wpabuf_head(buf),
+				     wpabuf_len(buf), 500, NULL, 0);
+	wpabuf_free(buf);
+
+	return ucv_boolean_new(ret == 0);
+}
+
+/*
+ * hostapd defers a DPP config response above gas_frag_limit to a GAS comeback
+ * exchange. dpp_send_action() cannot request it, as it rebuilds the frame as a
+ * DPP message instead of a plain public action frame.
+ */
+static uc_value_t *
+uc_wpas_iface_dpp_send_gas_comeback_req(uc_vm_t *vm, size_t nargs)
+{
+	struct wpa_supplicant *wpa_s = uc_fn_thisval("wpas.iface");
+	uc_value_t *dst_arg = uc_fn_arg(0);
+	uc_value_t *freq_arg = uc_fn_arg(1);
+	uc_value_t *token_arg = uc_fn_arg(2);
+	const char *dst_str;
+	u8 dst[ETH_ALEN];
+	unsigned int freq;
+	u8 dialog_token;
+	struct wpabuf *buf;
+	int ret;
+
+	if (!wpa_s || ucv_type(dst_arg) != UC_STRING)
+		return NULL;
+
+	dst_str = ucv_string_get(dst_arg);
+	if (hwaddr_aton(dst_str, dst))
+		return NULL;
+
+	freq = ucv_int64_get(freq_arg);
+	if (!freq)
+		freq = wpa_s->assoc_freq;
+
+	dialog_token = ucv_int64_get(token_arg);
+	if (!dialog_token)
+		return NULL;
+
+	buf = gas_build_comeback_req(dialog_token);
+	if (!buf)
+		return NULL;
+
+	ret = offchannel_send_action(wpa_s, freq, dst,
+				     dpp_tx_src_get(wpa_s, dst),
 				     broadcast_ether_addr, wpabuf_head(buf),
 				     wpabuf_len(buf), 500, NULL, 0);
 	wpabuf_free(buf);
@@ -484,13 +560,6 @@ uc_wpas_iface_dpp_send_gas_req(uc_vm_t *vm, size_t nargs)
 	return ucv_boolean_new(ret == 0);
 }
 #endif /* CONFIG_DPP */
-
-static const char *obj_stringval(uc_value_t *obj, const char *name)
-{
-	uc_value_t *val = ucv_object_get(obj, name, NULL);
-
-	return ucv_string_get(val);
-}
 
 static uc_value_t *
 uc_wpas_add_iface(uc_vm_t *vm, size_t nargs)
@@ -589,6 +658,26 @@ uc_wpas_iface_status_bss(uc_value_t *ret, struct wpa_bss *bss)
 	ucv_object_add(ret, "frequency", ucv_int64_new(bss->freq));
 }
 
+/* The element of the BSS entry can be older than the channel the link uses */
+static void
+uc_wpas_iface_status_chandef(uc_value_t *ret, struct wpa_supplicant *wpa_s,
+			     int link_id, struct wpa_bss *bss)
+{
+	struct wpa_channel_info ci;
+
+	if (wpa_drv_channel_info(wpa_s, link_id, &ci) ||
+	    ci.frequency != (u32) bss->freq)
+		return;
+
+	ucv_object_add(ret, "ch_width",
+		       ucv_int64_new(wpas_ucode_ch_width(ci.chanwidth)));
+	if (ci.chanwidth == CHAN_WIDTH_20_NOHT ||
+	    ci.chanwidth == CHAN_WIDTH_20 ||
+	    ci.chanwidth == CHAN_WIDTH_40)
+		ucv_object_add(ret, "sec_chan_offset",
+			       ucv_int64_new(ci.sec_channel));
+}
+
 static void
 uc_wpas_iface_status_multi_ap(uc_vm_t *vm, uc_value_t *ret, struct wpa_supplicant *wpa_s)
 {
@@ -610,12 +699,14 @@ static uc_value_t *
 uc_wpas_iface_status(uc_vm_t *vm, size_t nargs)
 {
 	struct wpa_supplicant *wpa_s = uc_fn_thisval("wpas.iface");
+	bool chandef = ucv_is_truish(uc_fn_arg(0));
 	struct wpa_bss *bss;
 	uc_value_t *ret;
 
 	if (!wpa_s)
 		return NULL;
 
+	chandef = chandef && wpa_s->wpa_state == WPA_COMPLETED;
 	ret = ucv_object_new(vm);
 
 	ucv_object_add(ret, "state", ucv_string_new(wpa_supplicant_state_txt(wpa_s->wpa_state)));
@@ -623,6 +714,8 @@ uc_wpas_iface_status(uc_vm_t *vm, size_t nargs)
 	bss = wpa_s->current_bss;
 	if (bss)
 		uc_wpas_iface_status_bss(ret, bss);
+	if (bss && chandef)
+		uc_wpas_iface_status_chandef(ret, wpa_s, -1, bss);
 
 	if (wpa_s->valid_links) {
 		unsigned int valid_links = wpa_s->valid_links;
@@ -640,6 +733,8 @@ uc_wpas_iface_status(uc_vm_t *vm, size_t nargs)
 
 			link = ucv_object_new(vm);
 			uc_wpas_iface_status_bss(link, bss);
+			if (chandef)
+				uc_wpas_iface_status_chandef(link, wpa_s, i, bss);
 			ucv_array_set(links, i, link);
 		}
 
@@ -738,6 +833,114 @@ uc_wpas_iface_config(uc_vm_t *vm, size_t nargs)
 	return ret;
 }
 
+#ifdef CONFIG_SAE
+static bool
+uc_wpas_sae_password_equal(struct wpa_ssid *a, struct wpa_ssid *b)
+{
+	const char *pw_a = a->sae_password ? a->sae_password : a->passphrase;
+	const char *pw_b = b->sae_password ? b->sae_password : b->passphrase;
+
+	return pw_a && pw_b && !os_strcmp(pw_a, pw_b);
+}
+#endif /* CONFIG_SAE */
+
+static const char *
+uc_wpas_network_mismatch(struct wpa_supplicant *wpa_s, struct wpa_ssid *ssid)
+{
+	struct wpa_ssid *cur = wpa_s->current_ssid;
+	int pmf = wpas_get_ssid_pmf(wpa_s, ssid);
+	int pmf_used = wpa_sm_pmf_enabled(wpa_s->wpa);
+
+	if (cur->ssid_len != ssid->ssid_len ||
+	    os_memcmp(cur->ssid, ssid->ssid, ssid->ssid_len) != 0)
+		return "SSID";
+	if (!(ssid->key_mgmt & wpa_s->key_mgmt))
+		return "AKM";
+	if (!(ssid->proto & wpa_s->wpa_proto))
+		return "protocol";
+	if (!(ssid->pairwise_cipher & wpa_s->pairwise_cipher) ||
+	    !(ssid->group_cipher & wpa_s->group_cipher))
+		return "cipher";
+	if ((pmf == MGMT_FRAME_PROTECTION_REQUIRED && !pmf_used) ||
+	    (pmf == NO_MGMT_FRAME_PROTECTION && pmf_used))
+		return "PMF";
+	if (cur->ext_psk || ssid->ext_psk)
+		return "external password";
+	if (wpa_key_mgmt_wpa_psk_no_sae(wpa_s->key_mgmt) &&
+	    (!cur->psk_set || !ssid->psk_set ||
+	     os_memcmp(cur->psk, ssid->psk, PMK_LEN) != 0))
+		return "PSK";
+#ifdef CONFIG_SAE
+	if (wpa_key_mgmt_sae(wpa_s->key_mgmt) &&
+	    (!uc_wpas_sae_password_equal(cur, ssid) ||
+	     wpas_get_ssid_sae_pwe(wpa_s, cur) !=
+	     wpas_get_ssid_sae_pwe(wpa_s, ssid)))
+		return "SAE password or PWE";
+#endif /* CONFIG_SAE */
+
+	return NULL;
+}
+
+/*
+ * The PMKSA cache stays: flushing it deauthenticates a station that holds
+ * an SAE PMKSA.
+ */
+static void
+uc_wpas_network_move(struct wpa_ssid *cur, struct wpa_ssid *ssid)
+{
+	str_clear_free(cur->passphrase);
+	cur->passphrase = ssid->passphrase;
+	ssid->passphrase = NULL;
+	str_clear_free(cur->sae_password);
+	cur->sae_password = ssid->sae_password;
+	ssid->sae_password = NULL;
+	os_memcpy(cur->psk, ssid->psk, PMK_LEN);
+	cur->psk_set = ssid->psk_set;
+	cur->key_mgmt = ssid->key_mgmt;
+	cur->ieee80211w = ssid->ieee80211w;
+	cur->sae_pwe = ssid->sae_pwe;
+	cur->proto = ssid->proto;
+	cur->pairwise_cipher = ssid->pairwise_cipher;
+	cur->group_cipher = ssid->group_cipher;
+#ifdef CONFIG_SAE
+	sae_deinit_pt(cur->pt);
+	cur->pt = NULL;
+#endif /* CONFIG_SAE */
+}
+
+static uc_value_t *
+uc_wpas_iface_network_update(uc_vm_t *vm, size_t nargs)
+{
+	struct wpa_supplicant *wpa_s = uc_fn_thisval("wpas.iface");
+	struct wpa_config *conf;
+	const char *mismatch = "configuration";
+
+	if (!wpa_s)
+		return NULL;
+
+	if (!wpa_s->current_ssid || wpa_s->current_ssid != wpa_s->conf->ssid ||
+	    wpa_s->conf->ssid->next || wpa_s->wpa_state != WPA_COMPLETED ||
+	    !wpa_key_mgmt_wpa_psk(wpa_s->key_mgmt) || !wpa_s->confname)
+		return ucv_boolean_new(false);
+
+	conf = wpa_config_read(wpa_s->confname, NULL, false, false);
+	if (!conf)
+		return ucv_boolean_new(false);
+
+	if (conf->ssid && !conf->ssid->next)
+		mismatch = uc_wpas_network_mismatch(wpa_s, conf->ssid);
+
+	if (mismatch)
+		wpa_printf(MSG_INFO, "%s: new network does not fit the association: %s",
+			   wpa_s->ifname, mismatch);
+	else
+		uc_wpas_network_move(wpa_s->current_ssid, conf->ssid);
+
+	wpa_config_free(conf);
+
+	return ucv_boolean_new(!mismatch);
+}
+
 int wpas_ucode_init(struct wpa_global *gl)
 {
 	static const uc_function_list_t global_fns[] = {
@@ -751,13 +954,14 @@ int wpas_ucode_init(struct wpa_global *gl)
 		{ "status", uc_wpas_iface_status },
 		{ "ctrl", uc_wpas_iface_ctrl },
 		{ "config", uc_wpas_iface_config },
+		{ "network_update", uc_wpas_iface_network_update },
 		{ "wps_set_m7", uc_wpas_iface_wps_set_m7 },
 #ifdef CONFIG_DPP
 		{ "dpp_send_action", uc_wpas_iface_dpp_send_action },
 		{ "dpp_send_gas_req", uc_wpas_iface_dpp_send_gas_req },
+		{ "dpp_send_gas_comeback_req", uc_wpas_iface_dpp_send_gas_comeback_req },
 #endif /* CONFIG_DPP */
 	};
-	uc_value_t *data, *proto;
 
 	wpa_global = gl;
 	vm = wpa_ucode_create_vm();
@@ -780,6 +984,12 @@ int wpas_ucode_init(struct wpa_global *gl)
 free_vm:
 	wpa_ucode_free_vm();
 	return -1;
+}
+
+void wpas_ucode_terminate(void)
+{
+	if (wpa_ucode_call_prepare("terminate") == 0)
+		ucv_put(wpa_ucode_call(0));
 }
 
 void wpas_ucode_free(void)

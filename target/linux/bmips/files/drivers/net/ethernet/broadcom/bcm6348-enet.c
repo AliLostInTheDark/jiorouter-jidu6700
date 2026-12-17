@@ -280,7 +280,7 @@ static const struct of_device_id bcm6348_iudma_of_match[] = {
 	{ .compatible = "brcm,bcm6358-iudma", },
 	{ /* sentinel */ }
 };
-MODULE_DEVICE_TABLE(of, bcm6348_emac_of_match);
+MODULE_DEVICE_TABLE(of, bcm6348_iudma_of_match);
 
 static struct platform_driver bcm6348_iudma_driver = {
 	.driver = {
@@ -572,7 +572,7 @@ static int bcm6348_emac_refill_rx(struct net_device *ndev)
  */
 static void bcm6348_emac_refill_rx_timer(struct timer_list *t)
 {
-	struct bcm6348_emac *emac = from_timer(emac, t, rx_timeout);
+	struct bcm6348_emac *emac = timer_container_of(emac, t, rx_timeout);
 	struct net_device *ndev = emac->net_dev;
 
 	spin_lock(&emac->rx_lock);
@@ -1289,7 +1289,7 @@ static int bcm6348_emac_stop(struct net_device *ndev)
 	napi_disable(&emac->napi);
 	if (ndev->phydev)
 		phy_stop(ndev->phydev);
-	del_timer_sync(&emac->rx_timeout);
+	timer_delete_sync(&emac->rx_timeout);
 
 	/* mask all interrupts */
 	emac_writel(emac, 0, ENET_IRMASK_REG);
@@ -1565,7 +1565,10 @@ static int bcm6348_emac_probe(struct platform_device *pdev)
 	emac->old_duplex = -1;
 	emac->old_pause = -1;
 
-	of_get_mac_address(node, dev_addr);
+	ret = of_get_mac_address(node, dev_addr);
+	if (ret == -EPROBE_DEFER)
+		return ret;
+
 	if (is_valid_ether_addr(dev_addr)) {
 		dev_addr_set(ndev, dev_addr);
 		dev_info(dev, "mtd mac %pM\n", dev_addr);

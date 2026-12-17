@@ -181,9 +181,9 @@ hostapd_prepare_device_config() {
 
 	[ -n "$acs_chan_bias" ] && append base_cfg "acs_chan_bias=$acs_chan_bias" "$N"
 
-	local brlist= br
+	local brlist= br basic_rate_list
 	json_get_values basic_rate_list basic_rate
-	local rlist= r
+	local rlist= r rate_list
 	json_get_values rate_list supported_rates
 
 	[ -n "$hwmode" ] && append base_cfg "hw_mode=$hwmode" "$N"
@@ -873,7 +873,6 @@ hostapd_set_bss_options() {
 
 	append bss_conf "ssid=$ssid" "$N"
 	[ -n "$network_bridge" ] && append bss_conf "bridge=$network_bridge${N}wds_bridge=" "$N"
-	[ -n "$network_ifname" ] && append bss_conf "snoop_iface=$network_ifname" "$N"
 	[ -n "$iapp_interface" ] && {
 		local ifname
 		network_get_device ifname "$iapp_interface" || ifname="$iapp_interface"
@@ -1191,6 +1190,7 @@ hostapd_set_bss_options() {
 	set_default na_mcast_to_ucast "$proxy_arp"
 	if [ "$proxy_arp" -gt 0 ]; then
 		append bss_conf "proxy_arp=$proxy_arp" "$N"
+		[ -n "$network_ifname" ] && append bss_conf "snoop_iface=$network_ifname" "$N"
 	fi
 	if [ "$na_mcast_to_ucast" -gt 0 ]; then
 		append bss_conf "na_mcast_to_ucast=$na_mcast_to_ucast" "$N"
@@ -1319,6 +1319,7 @@ wpa_supplicant_prepare_interface() {
 	fi
 	wpa_supplicant_teardown_interface "$ifname"
 	cat > "$_config" <<EOF
+ctrl_interface=$_rpath
 ${scan_list:+freq_list=$scan_list}
 $ap_scan
 $country_str
@@ -1364,7 +1365,8 @@ wpa_supplicant_add_network() {
 		multi_ap \
 		default_disabled
 
-	json_get_values basic_rate_list basic_rate
+	local iface_basic_rate_list
+	json_get_values iface_basic_rate_list basic_rate
 
 	set_default rsn_override 1
 
@@ -1640,17 +1642,19 @@ wpa_supplicant_add_network() {
 	[ -n "$bssid_blacklist" ] && append network_data "bssid_blacklist=$bssid_blacklist" "$N$T"
 	[ -n "$bssid_whitelist" ] && append network_data "bssid_whitelist=$bssid_whitelist" "$N$T"
 
-	[ -n "$basic_rate_list" ] && {
+	local br_list="$iface_basic_rate_list"
+	[ "$_w_mode" = "mesh" -o "$_w_mode" = "adhoc" ] && [ -z "$br_list" ] && br_list="$basic_rate_list"
+	[ -n "$br_list" ] && {
 		local br rate rate_list=
 
 		if [ "$mode" = mesh ]; then
-			for br in $basic_rate_list; do
+			for br in $br_list; do
 				rate="$(($br / 100))"
 				append rate_list "$rate" " "
 			done
 			[ -n "$rate_list" ] && append network_data "mesh_basic_rates=$rate_list" "$N$T"
 		else
-			for br in $basic_rate_list; do
+			for br in $br_list; do
 				wpa_supplicant_add_rate rate_list "$br"
 			done
 			[ -n "$rate_list" ] && append network_data "rates=$rate_list" "$N$T"
