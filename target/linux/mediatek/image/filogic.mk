@@ -2459,6 +2459,7 @@ define Device/jiorouter_ax3000-jidu6700
   PAGESIZE := 2048
   DEVICE_PACKAGES := kmod-usb3 kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware
   DEVICE_PACKAGES += luci kmod-tun mwan3 luci-app-mwan3 ip-full iptables-nft ip6tables-nft
+  DEVICE_PACKAGES += conntrack kmod-nf-conntrack-netlink kmod-ipt-nat
 ifeq ($(IB),)
 ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
   ARTIFACTS := initramfs-factory.ubi
