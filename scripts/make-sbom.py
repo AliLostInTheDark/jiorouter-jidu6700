@@ -10,7 +10,24 @@
 import datetime
 import email.parser
 import json
+import os
+import re
+import sys
 import uuid
+
+
+def build_time() -> datetime.datetime:
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if not epoch:
+        return datetime.datetime.now(datetime.timezone.utc)
+
+    try:
+        seconds = int(epoch)
+    except ValueError:
+        print("SOURCE_DATE_EPOCH is not a number", file=sys.stderr)
+        raise SystemExit(1)
+
+    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc)
 
 
 def parse_args():
@@ -32,6 +49,13 @@ def parse_args():
     # fmt: on
     args = parser.parse_args()
     return args
+
+
+def get_licenses(field: str) -> list:
+    if re.search(r"\s(AND|OR|WITH)\s", field):
+        return [{"expression": field}]
+
+    return [{"license": {"name": name}} for name in field.split()]
 
 
 def get_apk_sbom(text: str, installed: set) -> list:
@@ -77,10 +101,7 @@ def get_apk_sbom(text: str, installed: set) -> list:
             element.update({"type": "application"})
 
         if 'license' in package:
-            licenses: list = []
-            for license in package["license"].split():
-                licenses.append({"license": {"name": license}})
-            element.update({"licenses": licenses})
+            element.update({"licenses": get_licenses(package["license"])})
 
         components.append(element)
 
@@ -127,10 +148,7 @@ def get_opkg_sbom(text: str, installed: set) -> list:
                 element.update({"type": "application"})
 
         if 'license' in package:
-            licenses: list = []
-            for license in package["license"].split():
-                licenses.append({"license": {"name": license}})
-            element.update({"licenses": licenses})
+            element.update({"licenses": get_licenses(package["license"])})
 
         if element:
             components.append(element)
@@ -163,12 +181,15 @@ if __name__ == "__main__":
         print("Source format unknown")
         raise SystemExit
 
-    timestamp: str = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    timestamp: str = build_time().strftime("%Y-%m-%dT%H:%M:%SZ")
+    serial: uuid.UUID = uuid.uuid5(
+        uuid.NAMESPACE_URL, timestamp + json.dumps(components, sort_keys=True)
+    )
     cyclonedx: dict = {
         "bomFormat": "CycloneDX",
         "specVersion": "1.4",
-        "serialNumber": "urn:uuid:" + str(uuid.uuid4()),
-        "version": "1",
+        "serialNumber": "urn:uuid:" + str(serial),
+        "version": 1,
         "metadata": {
             "timestamp": timestamp,
         },

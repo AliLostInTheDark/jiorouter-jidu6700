@@ -3,6 +3,7 @@
 /dts-v1/;
 
 #include "ipq8074.dtsi"
+#include "pmp8074.dtsi"
 #include "ipq8074-ess.dtsi"
 #include "ipq8074-hk-cpu.dtsi"
 #include <dt-bindings/input/input.h>
@@ -514,17 +515,21 @@
 };
 
 &usb_0 {
+	dr_mode = "host";
+
 	status = "okay";
 };
 
 &usb_1 {
+	dr_mode = "host";
+
 	status = "okay";
 };
 
 &wifi{
 	status = "okay";
 
-	qcom,ath11k-calibration-variant = "Netgear-RAX120v2";
+	qcom,calibration-variant = "Netgear-RAX120v2";
 };
 
 &prng {

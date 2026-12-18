@@ -3,13 +3,13 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=bcm27xx-utils
-PKG_VERSION:=2026.06.21
+PKG_VERSION:=2026.12.02
 PKG_RELEASE:=1
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/raspberrypi/utils.git
-PKG_SOURCE_VERSION:=61371fa6d93463c5451131f7bb68ae145aaf1e7a
-PKG_MIRROR_HASH:=412b9faad4d37580a8316e967da65dea8f85d1622ed588bed3f2080325d9b6c9
+PKG_SOURCE_VERSION:=5c4dd6550911b84b9c58524ac1f082e1c506f0d1
+PKG_MIRROR_HASH:=17a16b5829cb0bcba2bc1ee3ad8e0e1188e080800438bbcbd38cef159234f7e3
 
 PKG_FLAGS:=nonshared
 PKG_BUILD_FLAGS:=no-lto
@@ -66,7 +66,8 @@ endef
 
 CMAKE_OPTIONS += \
 	-DBUILD_SHARED_LIBS=0 \
-	-DCMAKE_INSTALL_PREFIX=/usr
+	-DCMAKE_INSTALL_PREFIX=/usr \
+	-DPIOLIB_VERSION=$(PKG_VERSION)
 
 define Build/InstallDev
 	$(INSTALL_DIR) $(1)/usr/include/piolib
@@ -82,8 +83,12 @@ define Build/InstallDev
 		$(1)/usr/include/piolib/pico/
 
 	$(INSTALL_DIR) $(1)/usr/lib
-	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libpio.so \
+	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libpio.so* \
 		$(1)/usr/lib/
+
+	$(INSTALL_DIR) $(1)/usr/lib/pkgconfig
+	$(CP) $(PKG_INSTALL_DIR)/usr/lib/pkgconfig/libpio.pc \
+		$(1)/usr/lib/pkgconfig/
 endef
 
 define Package/bcm27xx-utils/install
@@ -110,6 +115,8 @@ define Package/bcm27xx-utils/install
 	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/raspinfo $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/rpi-eeprom-ab $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/rpi-gpu-usage $(1)/usr/bin
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/rpi-manufacture-info $(1)/usr/bin
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/rpi-pmic $(1)/usr/bin
 
 	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/vcgencmd $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/vclog $(1)/usr/bin

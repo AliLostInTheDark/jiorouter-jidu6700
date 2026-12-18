@@ -2,7 +2,9 @@
 import * as ubus from "ubus";
 import * as uloop from "uloop";
 import { is_equal } from "./utils.uc";
-import { access } from "fs";
+import { access, lsdir } from "fs";
+
+const wds_sta_re = /^(.+)\.sta[0-9]+$/;
 
 const NOTIFY_CMD_UP = 0;
 const NOTIFY_CMD_SET_DATA = 1;
@@ -16,8 +18,9 @@ let wdev_cur;
 let wdev_handler = {};
 let wdev_script_task, wdev_script_timeout;
 let handler_timer;
+let round_start_cb;
 
-function wireless_config_done()
+function supplicant_mld_start()
 {
 	ubus.call({
 		object: "wpa_supplicant",
@@ -25,6 +28,11 @@ function wireless_config_done()
 		return: "ignore",
 		data: { },
 	});
+}
+
+function wireless_config_done()
+{
+	supplicant_mld_start();
 
 	ubus.call({
 		object: "service",
@@ -43,27 +51,102 @@ function delete_wdev(name)
 	gc();
 }
 
+const IFNAME_MAX = 15;
+const CLIENT_BRIDGE_PREFIX = "cb-";
+const CLIENT_BRIDGE_NAMES = 10;
+
+let client_bridge_ports = {};
+
+// The tail of a long station name can be the tail of another one.
+function client_bridge_port_name(ifname)
+{
+	let base = CLIENT_BRIDGE_PREFIX +
+		   substr(ifname, -(IFNAME_MAX - length(CLIENT_BRIDGE_PREFIX)));
+
+	for (let i = 0; i < CLIENT_BRIDGE_NAMES; i++) {
+		let name = i ? substr(base, 0, IFNAME_MAX - 1) + i : base;
+		let owner = client_bridge_ports[name];
+
+		if (owner && owner != ifname)
+			continue;
+
+		client_bridge_ports[name] = ifname;
+		return name;
+	}
+
+	netifd.log(netifd.L_WARNING, `wireless: no free client bridge port name for ${ifname}\n`);
+	return null;
+}
+
+// A station without WDS cannot be a bridge member. bridger creates a proxy
+// port for it, and the port takes the station's place in the bridge. A WDS
+// or Multi-AP station is a bridge member itself.
+function client_bridge_enabled(config)
+{
+	return config.mode == "sta" && config.client_bridge &&
+	       !config.wds && !config.multi_ap;
+}
+
+function client_bridge_port(data)
+{
+	if (data.type != "vif" || !data.bridge || !client_bridge_enabled(data.config))
+		return null;
+
+	return client_bridge_port_name(data.ifname);
+}
+
+function client_bridge_set(data, port, up)
+{
+	let client_bridge = {};
+
+	if (up) {
+		client_bridge.port = port;
+		client_bridge.dhcp_mode = data.config.client_bridge_dhcp ?? "broadcast";
+	}
+
+	ubus.call({
+		object: "bridger",
+		method: "set_device_config",
+		data: {
+			name: data.ifname,
+			client_bridge,
+		},
+	});
+
+	let err = ubus.error();
+	if (err)
+		netifd.log(netifd.L_WARNING, `wireless: bridger did not ${up ? "set" : "remove"} the client bridge of ${data.ifname}: ${err}\n`);
+}
+
 function handle_link(dev, data, up)
 {
 	let config = data.config;
 	let bridge_isolate;
 	let ap = false;
-	if (dev == data.ifname)
+	let port;
+	if (dev == data.ifname) {
 		ap = data.type == "vlan" ||
 		     (data.type == "vif" && config.mode == "ap");
+		port = (!up && data.client_bridge_port) || client_bridge_port(data);
+	}
+
+	if (port) {
+		client_bridge_set(data, port, up);
+		dev = port;
+	}
 
 	let dev_data = {
 		external: 2,
 		check_vlan: false,
 		isolate: !!config.bridge_isolate,
-		wireless: true,
+		wireless: !port,
 		wireless_ap: ap,
 	};
 
 	if (ap && config.multicast_to_unicast != null)
 		dev_data.multicast_to_unicast = config.multicast_to_unicast ? 1 : 0;
 
-	if (data.type == "vif" && config.mode == "ap") {
+	if (data.type == "vif" && ap) {
 		dev_data.wireless_proxyarp = !!config.proxy_arp;
 		dev_data.wireless_isolate = !!config.isolate;
 	}
@@ -79,6 +162,43 @@ function handle_link(dev, data, up)
 			link_ext: true,
 			up,
 		});
+
+	if (!port)
+		return;
+
+	if (up) {
+		data.client_bridge_port = port;
+		return;
+	}
+
+	delete data.client_bridge_port;
+	delete client_bridge_ports[port];
+}
+
+function client_bridge_stale_release(wdev)
+{
+	let stale = wdev.client_bridge_stale;
+	delete wdev.client_bridge_stale;
+
+	for (let ifname, data in stale) {
+		let cur = filter(values(wdev.handler_data), (entry) => entry.ifname == ifname)[0];
+		if (cur && client_bridge_port(cur) == data.client_bridge_port)
+			continue;
+
+		handle_link(ifname, data, false);
+	}
+}
+
+function handle_wds_sta_links(data, netdevs)
+{
+	if (data.type != "vif" && data.type != "vlan")
+		return;
+
+	for (let dev in netdevs) {
+		let m = match(dev, wds_sta_re);
+		if (m && m[1] == data.ifname)
+			handle_link(dev, data, true);
+	}
 }
 
 function wdev_config_init(wdev)
@@ -126,6 +246,9 @@ function wdev_config_init(wdev)
 		for (let net in vif.config.network)
 			if (netifd.interface_get_bridge(net, iface))
 				break;
+
+		if (!iface.bridge && client_bridge_enabled(vif.config))
+			netifd.log(netifd.L_WARNING, `wireless: ${vif.name}: client_bridge needs a bridged network\n`);
 	}
 
 	wdev.handler_config = {
@@ -138,6 +261,15 @@ function wdev_config_init(wdev)
 
 	if (prev && prev[wdev.name])
 		wdev.handler_data[wdev.name] = prev[wdev.name];
+
+	// A reload of an up device runs no teardown of its old entries
+	for (let section, entry in prev) {
+		if (!entry.client_bridge_port)
+			continue;
+
+		wdev.client_bridge_stale ??= {};
+		wdev.client_bridge_stale[entry.ifname] ??= entry;
+	}
 }
 
 function wdev_setup_cb(wdev)
@@ -160,6 +292,7 @@ function wdev_setup_cb(wdev)
 
 function wdev_teardown_cb(wdev)
 {
+	client_bridge_stale_release(wdev);
 	for (let section, data in wdev.handler_data) {
 		if (data.ifname)
 			handle_link(data.ifname, data, false);
@@ -251,6 +384,9 @@ function run_next_handler()
 
 function run_handler(wdev, op, cb)
 {
+	if (!wdev_cur && !length(wdev_handler) && round_start_cb)
+		round_start_cb();
+
 	wdev.dbg("queue " + op);
 	wdev_handler[wdev.name] = {
 		op, wdev, cb,
@@ -392,7 +528,6 @@ function update(data)
 
 	wdev_reset(this);
 	this.config_change = true;
-	this.check();
 }
 
 function start()
@@ -471,10 +606,15 @@ function wdev_mark_up(wdev)
 	}
 
 	wdev_reset(wdev);
+	client_bridge_stale_release(wdev);
 
+	let netdevs = lsdir("/sys/class/net") ?? [];
 	for (let section, data in wdev.handler_data) {
-		if (data.ifname)
-			handle_link(data.ifname, data, true);
+		if (!data.ifname)
+			continue;
+
+		handle_link(data.ifname, data, true);
+		handle_wds_sta_links(data, netdevs);
 	}
 	wdev.state = "up";
 
@@ -555,7 +695,7 @@ function notify(req)
 function hotplug(name, add)
 {
 	let dev = name;
-	let m = match(name, /^(.+)\.sta[0-9]+$/);
+	let m = match(name, wds_sta_re);
 	if (m)
 		name = m[1];
 
@@ -581,6 +721,8 @@ function get_status_data(wdev, vif, parent_vif)
 	};
 	if (hdata && hdata.ifname)
 		data.ifname = hdata.ifname;
+	if (hdata?.error)
+		data.error = hdata.error;
 	return data;
 }
 
@@ -656,6 +798,34 @@ const wdev_proto = {
 	dbg,
 };
 
+export function round_start_set(cb)
+{
+	round_start_cb = cb;
+};
+
+// bridger loses the client bridges when it restarts.
+export function client_bridge_sync()
+{
+	for (let name, wdev in netifd.wireless.devices) {
+		if (wdev.state != "up")
+			continue;
+
+		for (let section, data in wdev.handler_data) {
+			let port = data.ifname ? client_bridge_port(data) : null;
+			if (port)
+				client_bridge_set(data, port, true);
+		}
+	}
+};
+
+export function mld_start_idle()
+{
+	if (wdev_cur || length(wdev_handler) > 0)
+		return;
+
+	supplicant_mld_start();
+};
+
 export function new(data, script, driver)
 {
 	let wdev = {
@@ -667,6 +837,7 @@ export function new(data, script, driver)
 		ifindex_cache: {},
 
 		autostart: true,
+		config_change: true,
 		state: "down",
 	};
 	wdev_update_disabled_vifs(wdev);
